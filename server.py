@@ -8,6 +8,34 @@ async def health(request):
     return web.Response(text="ok")
 
 
+async def launching_configuration(request):
+    return web.json_response({
+        "header": {
+            "resultCode": 0,
+            "resultMessage": "SUCCESS",
+            "transactionId": "render-http-launching",
+            "isSuccessful": True,
+        },
+        "status": {"code": 200, "message": "IN_SERVICE"},
+        "app": {
+            "typeCode": "REAL",
+            "language": {"deviceLanguage": "ja"},
+            "termsService": {"showTermsFlag": False, "termsUrl": ""},
+            "loginUrls": {"gamebaseUrl": "https://gamebase-mock.onrender.com"},
+            "install": {"url": ""},
+            "customerService": {"accessInfo": "", "type": "", "url": ""},
+            "relatedUrls": {},
+            "idP": {},
+        },
+        "maintenance": None,
+        "notice": None,
+        "tcProduct": {
+            "gamebase": {"appKey": "render-local-gamebase"},
+            "tcLaunching": {"appKey": "render-local-launching"},
+        },
+    })
+
+
 async def websocket_handler(request):
     ws = web.WebSocketResponse()
     await ws.prepare(request)
@@ -101,6 +129,7 @@ async def websocket_handler(request):
 
 app = web.Application()
 app.router.add_get("/healthz", health)
+app.router.add_get("/launching/{service}/appkeys/{app_key}/configurations", launching_configuration)
 app.router.add_get("/lh", websocket_handler)
 
 port = int(os.environ.get("PORT", "10000"))
