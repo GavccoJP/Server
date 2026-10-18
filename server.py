@@ -1,46 +1,32 @@
 import asyncio
 import json
 import os
-from datetime import datetime
-from http import HTTPStatus
-
-from websockets.asyncio.server import serve
-from websockets.http11 import Request, Response
+from aiohttp import web
 
 
-def log(message):
-    print(f"{datetime.now().isoformat(timespec='seconds')} {message}", flush=True)
+async def health(request):
+    return web.Response(text="ok")
 
 
-def http_health(connection, request):
-    if request.path == "/healthz":
-        body = b"ok"
-        return Response(
-            HTTPStatus.OK,
-            "OK",
-            [("Content-Type", "text/plain"), ("Content-Length", str(len(body)))],
-            body,
-        )
-    return None
+async def websocket_handler(request):
+    ws = web.WebSocketResponse()
+    await ws.prepare(request)
 
-
-async def handler(ws):
-    log("client connected")
-
-    async for raw in ws:
-        log(f"request: {raw}")
+    async for message in ws:
+        if message.type != web.WSMsgType.TEXT:
+            continue
 
         try:
-            request = json.loads(raw)
-            api_id = request.get("apiId")
-            headers = request.get("headers", {})
-            transaction_id = headers.get(
-                "X-TCGB-Transaction-Id",
-                "render-local-test",
-            )
+            request_data = json.loads(message.data)
         except Exception:
-            api_id = None
-            transaction_id = "render-local-test"
+            request_data = {}
+
+        api_id = request_data.get("apiId")
+        headers = request_data.get("headers", {})
+        transaction_id = headers.get(
+            "X-TCGB-Transaction-Id",
+            "render-local-test",
+        )
 
         header = {
             "resultCode": 0,
@@ -58,39 +44,19 @@ async def handler(ws):
                 },
                 "app": {
                     "typeCode": "REAL",
-                    "language": {
-                        "deviceLanguage": "ja",
-                    },
+                    "language": {"deviceLanguage": "ja"},
                     "termsService": {
                         "showTermsFlag": False,
                         "termsUrl": "",
                     },
                     "loginUrls": {
-                        "gamebaseUrl": https://gamebase-mock.onrender.com"",
+                        "gamebaseUrl": "https://gamebase-mock.onrender.com",
                     },
-                    "install": {
-                        "url": "",
-                    },
-                    "customerService": {
-                        "accessInfo": "",
-                        "type": "",
-                        "url": "",
-                    },
-                    "relatedUrls": {},
                     "idP": {},
                 },
                 "maintenance": None,
                 "notice": None,
-                "tcProduct": {
-                    "gamebase": {
-                        "appKey": "render-local-gamebase",
-                    },
-                    "tcLaunching": {
-                        "appKey": "render-local-launching",
-                    },
-                },
             }
-
         elif api_id == "getLaunchingStatus":
             reply = {
                 "header": header,
@@ -99,7 +65,6 @@ async def handler(ws):
                     "message": "IN_SERVICE",
                 },
             }
-
         elif api_id == "idPLogin":
             reply = {
                 "header": header,
@@ -119,7 +84,6 @@ async def handler(ws):
                     "accessTokenSecret": "",
                 },
             }
-
         else:
             reply = {
                 "header": {
@@ -130,23 +94,14 @@ async def handler(ws):
                 }
             }
 
-        response = json.dumps(reply, separators=(",", ":"))
-        await ws.send(response)
-        log(f"response: {response}")
+        await ws.send_str(json.dumps(reply, separators=(",", ":")))
+
+    return ws
 
 
-async def main():
-    port = int(os.environ.get("PORT", "10000"))
+app = web.Application()
+app.router.add_get("/healthz", health)
+app.router.add_get("/lh", websocket_handler)
 
-    async with serve(
-        handler,
-        "0.0.0.0",
-        port,
-        process_request=http_health,
-    ):
-        log(f"listening on port {port}")
-        await asyncio.Future()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
+port = int(os.environ.get("PORT", "10000"))
+web.run_app(app, host="0.0.0.0", port=port)
