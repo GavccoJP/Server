@@ -66,7 +66,7 @@ async def handler(ws):
                         "termsUrl": "",
                     },
                     "loginUrls": {
-                        "gamebaseUrl": "",
+                        "gamebaseUrl": https://gamebase-mock.onrender.com"",
                     },
                     "install": {
                         "url": "",
