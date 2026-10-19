@@ -85,16 +85,37 @@ async def websocket_handler(request):
                     "loginUrls": {
                         "gamebaseUrl": "https://gamebase-mock.onrender.com",
                     },
+                    "install": {"url": ""},
+                    "customerService": {"accessInfo": "", "type": "", "url": ""},
+                    "relatedUrls": {
+                        "csUrl": "",
+                        "personalInfoCollectionUrl": "",
+                        "punishRuleUrl": "",
+                        "termsUrl": "",
+                    },
                     "idP": {},
                 },
                 "maintenance": None,
                 "notice": None,
+                "tcgbClient": {
+                    "stability": {
+                        "appKeyVersion": 1,
+                        "initFailCount": 0,
+                        "logLevel": "INFO",
+                        "useFlag": False,
+                        "useFlagSpecificUser": False,
+                        "log": {"policy": "", "reason": ""},
+                    },
+                    "forceRemoteSettings": {"log": {"policy": "", "reason": ""}},
+                },
                 "tcProduct": {
                     "gamebase": {"appKey": "render-local-gamebase"},
                     "tcLaunching": {"appKey": "render-local-launching"},
                     "iap": {"appKey": "render-local-iap"},
                     "push": {"appKey": "render-local-push"},
                 },
+                "tcIap": [],
+                "tcLaunching": "",
             }
         elif api_id == "getLaunchingStatus":
             reply = {
