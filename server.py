@@ -84,6 +84,12 @@ async def websocket_handler(request):
                 },
                 "maintenance": None,
                 "notice": None,
+                "tcProduct": {
+                    "gamebase": {"appKey": "render-local-gamebase"},
+                    "tcLaunching": {"appKey": "render-local-launching"},
+                    "iap": {"appKey": "render-local-iap"},
+                    "push": {"appKey": "render-local-push"},
+                },
             }
         elif api_id == "getLaunchingStatus":
             reply = {
