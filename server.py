@@ -3,6 +3,8 @@ import json
 import os
 from aiohttp import web
 
+request_log = []
+
 
 async def health(request):
     return web.Response(text="ok")
@@ -48,6 +50,9 @@ async def websocket_handler(request):
             request_data = json.loads(message.data)
         except Exception:
             request_data = {}
+
+        request_log.append(request_data)
+        del request_log[:-50]
 
         api_id = request_data.get("apiId")
         headers = request_data.get("headers", {})
@@ -133,8 +138,13 @@ async def websocket_handler(request):
     return ws
 
 
+async def debug_requests(request):
+    return web.json_response({"count": len(request_log), "requests": request_log})
+
+
 app = web.Application()
 app.router.add_get("/healthz", health)
+app.router.add_get("/debug/requests", debug_requests)
 app.router.add_get("/launching/{service}/appkeys/{app_key}/configurations", launching_configuration)
 app.router.add_get("/lh", websocket_handler)
 
