@@ -95,22 +95,6 @@ async def websocket_handler(request):
                     },
                     "idP": {},
                 },
-                "launching": {
-                    "indicator": {
-                        "alpha": {
-                            "logVersion": "1",
-                            "appKey": "render-local-launching",
-                            "url": "https://gamebase-mock.onrender.com",
-                            "activation": "N",
-                        },
-                        "real": {
-                            "logVersion": "1",
-                            "appKey": "render-local-launching",
-                            "url": "https://gamebase-mock.onrender.com",
-                            "activation": "Y",
-                        },
-                    },
-                },
                 "maintenance": None,
                 "notice": None,
                 "tcgbClient": {
