@@ -124,34 +124,6 @@ async def websocket_handler(request):
                     "code": 200,
                     "message": "IN_SERVICE",
                 },
-                "app": {
-                    "typeCode": "REAL",
-                    "language": {"deviceLanguage": "ja"},
-                    "termsService": {"showTermsFlag": False, "termsUrl": ""},
-                    "loginUrls": {"gamebaseUrl": "https://gamebase-mock.onrender.com"},
-                    "install": {"url": ""},
-                    "customerService": {"accessInfo": "", "type": "", "url": ""},
-                    "relatedUrls": {
-                        "csUrl": "",
-                        "personalInfoCollectionUrl": "",
-                        "punishRuleUrl": "",
-                        "termsUrl": "",
-                    },
-                    "idP": {},
-                },
-                "maintenance": None,
-                "notice": None,
-                "tcProduct": {
-                    "gamebase": {"appKey": "render-local-gamebase"},
-                    "tcLaunching": {"appKey": "render-local-launching"},
-                    "iap": {"appKey": "render-local-iap"},
-                    "push": {"appKey": "render-local-push"},
-                },
-                "tcIap": [],
-                "tcLaunching": {
-                    "appKey": "render-local-launching",
-                    "version": 1,
-                },
             }
         elif api_id == "idPLogin":
             reply = {
