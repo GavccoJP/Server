@@ -115,7 +115,10 @@ async def websocket_handler(request):
                     "push": {"appKey": "render-local-push"},
                 },
                 "tcIap": [],
-                "tcLaunching": "",
+                "tcLaunching": {
+                    "appKey": "render-local-launching",
+                    "version": 1,
+                },
             }
         elif api_id == "getLaunchingStatus":
             reply = {
