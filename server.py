@@ -4,7 +4,6 @@ import os
 from aiohttp import web
 
 request_log = []
-connection_log = []
 
 
 async def health(request):
@@ -42,42 +41,41 @@ async def launching_configuration(request):
 async def websocket_handler(request):
     ws = web.WebSocketResponse()
     await ws.prepare(request)
-    connection_log.append({"event": "open"})
 
-    try:
-        async for message in ws:
-            if message.type != web.WSMsgType.TEXT:
-                continue
+    async for message in ws:
+        if message.type != web.WSMsgType.TEXT:
+            continue
 
-            try:
-                request_data = json.loads(message.data)
-            except Exception:
-                request_data = {}
+        try:
+            request_data = json.loads(message.data)
+        except Exception:
+            request_data = {}
 
-            request_log.append(request_data)
-            del request_log[:-50]
+        request_log.append(request_data)
+        del request_log[:-50]
 
-            api_id = request_data.get("apiId")
-            headers = request_data.get("headers", {})
-            transaction_id = headers.get(
-                "X-TCGB-Transaction-Id",
-                "render-local-test",
-            )
-            request_app_id = request_data.get("appId") or request_data.get("parameters", {}).get("appId", "QGUJNIfn")
+        api_id = request_data.get("apiId")
+        headers = request_data.get("headers", {})
+        transaction_id = headers.get(
+            "X-TCGB-Transaction-Id",
+            "render-local-test",
+        )
 
-            header = {
-                "resultCode": 0,
-                "resultMessage": "SUCCESS",
-                "transactionId": transaction_id,
-                "isSuccessful": True,
-            }
+        header = {
+            "resultCode": 0,
+            "resultMessage": "SUCCESS",
+            "transactionId": transaction_id,
+            "isSuccessful": True,
+        }
 
-            if api_id == "getLaunching":
-                reply = {
-                    "header": header,
-                    "status": {"code": 200, "message": "IN_SERVICE"},
-                    "app": {
-                        "appId": request_app_id,
+        if api_id == "getLaunching":
+            reply = {
+                "header": header,
+                "status": {
+                    "code": 200,
+                    "message": "IN_SERVICE",
+                },
+                "app": {
                     "typeCode": "REAL",
                     "language": {"deviceLanguage": "ja"},
                     "termsService": {
@@ -96,10 +94,10 @@ async def websocket_handler(request):
                         "termsUrl": "",
                     },
                     "idP": {},
-                    },
-                    "maintenance": None,
-                    "notice": None,
-                    "tcgbClient": {
+                },
+                "maintenance": None,
+                "notice": None,
+                "tcgbClient": {
                     "stability": {
                         "appKeyVersion": 1,
                         "initFailCount": 0,
@@ -109,26 +107,29 @@ async def websocket_handler(request):
                         "log": {"policy": "", "reason": ""},
                     },
                     "forceRemoteSettings": {"log": {"policy": "", "reason": ""}},
-                    },
-                    "tcProduct": {
+                },
+                "tcProduct": {
                     "gamebase": {"appKey": "render-local-gamebase"},
                     "tcLaunching": {"appKey": "render-local-launching"},
                     "iap": {"appKey": "render-local-iap"},
                     "push": {"appKey": "render-local-push"},
-                    },
-                    "tcIap": [],
-                    "tcLaunching": "",
-                }
-            elif api_id == "getLaunchingStatus":
-                reply = {
-                    "header": header,
-                    "status": {"code": 200, "message": "IN_SERVICE"},
-                }
-            elif api_id == "idPLogin":
-                reply = {
-                    "header": header,
-                    "member": {
-                        "appId": request_app_id,
+                },
+                "tcIap": [],
+                "tcLaunching": "",
+            }
+        elif api_id == "getLaunchingStatus":
+            reply = {
+                "header": header,
+                "status": {
+                    "code": 200,
+                    "message": "IN_SERVICE",
+                },
+            }
+        elif api_id == "idPLogin":
+            reply = {
+                "header": header,
+                "member": {
+                    "appId": "render-local",
                     "userId": "local-guest-user",
                     "valid": "Y",
                     "authList": [
@@ -137,31 +138,29 @@ async def websocket_handler(request):
                             "userId": "local-guest-user",
                         }
                     ],
-                    },
-                    "token": {
-                        "accessToken": "local-guest-access-token",
-                        "accessTokenSecret": "",
-                    },
+                },
+                "token": {
+                    "accessToken": "local-guest-access-token",
+                    "accessTokenSecret": "",
+                },
+            }
+        else:
+            reply = {
+                "header": {
+                    "resultCode": -1,
+                    "resultMessage": "UNIMPLEMENTED_LOCAL_API",
+                    "transactionId": transaction_id,
+                    "isSuccessful": False,
                 }
-            else:
-                reply = {
-                    "header": {
-                        "resultCode": -1,
-                        "resultMessage": "UNIMPLEMENTED_LOCAL_API",
-                        "transactionId": transaction_id,
-                        "isSuccessful": False,
-                    }
-                }
+            }
 
-            await ws.send_str(json.dumps(reply, separators=(",", ":")))
-    finally:
-        connection_log.append({"event": "close", "closed": ws.closed})
+        await ws.send_str(json.dumps(reply, separators=(",", ":")))
 
     return ws
 
 
 async def debug_requests(request):
-    return web.json_response({"count": len(request_log), "requests": request_log, "connections": connection_log[-20:]})
+    return web.json_response({"count": len(request_log), "requests": request_log})
 
 
 app = web.Application()
