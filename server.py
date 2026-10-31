@@ -142,6 +142,17 @@ async def websocket_handler(request):
                     "accessTokenSecret": "",
                 },
             }
+        elif api_id == "getGamebaseProducts":
+            # This local environment has no real IAP catalog. Return a
+            # successful empty catalog so the optional product-list request
+            # doesn't turn into Gamebase's generic 8999 error. This does not
+            # enable or simulate purchases.
+            reply = {
+                "header": header,
+                "productList": [],
+                "products": [],
+                "invalidProducts": [],
+            }
         else:
             reply = {
                 "header": {
