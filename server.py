@@ -43,7 +43,10 @@ def launching_info():
             "iap": {"appKey": "render-local-iap"},
             "push": {"appKey": "render-local-push"},
         },
-        "tcIap": [],
+        # Gamebase's IAP adapter refuses to initialize unless the selected
+        # store code is present in LaunchingInfo.tcIap. This local mapping is
+        # only a bootstrap placeholder; it does not enable real purchases.
+        "tcIap": [{"id": "render-local-iap-google", "storeCode": "GG"}],
         "tcLaunching": "",
     }
 
