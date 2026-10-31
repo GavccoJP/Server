@@ -120,7 +120,7 @@ async def websocket_handler(request):
                     "message": "IN_SERVICE",
                 },
             }
-        elif api_id == "idPLogin":
+        elif api_id in ("idPLogin", "tokenLogin"):
             reply = {
                 "header": header,
                 "member": {
