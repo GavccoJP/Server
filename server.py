@@ -6,6 +6,39 @@ from aiohttp import web
 request_log = []
 
 
+def launching_info():
+    return {
+        "launching": {
+            "status": {"code": 200, "message": "IN_SERVICE"},
+            "app": {
+                "typeCode": "REAL",
+                "language": {"deviceLanguage": "ja"},
+                "termsService": {"showTermsFlag": False, "termsUrl": ""},
+                "loginUrls": {"gamebaseUrl": "https://gamebase-mock.onrender.com"},
+                "install": {"url": ""},
+                "customerService": {"accessInfo": "", "type": "", "url": ""},
+                "relatedUrls": {
+                    "csUrl": "",
+                    "personalInfoCollectionUrl": "",
+                    "punishRuleUrl": "",
+                    "termsUrl": "",
+                },
+                "idP": {},
+            },
+            "maintenance": None,
+            "notice": None,
+        },
+        "tcProduct": {
+            "gamebase": {"appKey": "render-local-gamebase"},
+            "tcLaunching": {"appKey": "render-local-launching"},
+            "iap": {"appKey": "render-local-iap"},
+            "push": {"appKey": "render-local-push"},
+        },
+        "tcIap": [],
+        "tcLaunching": "",
+    }
+
+
 async def health(request):
     return web.Response(text="ok")
 
@@ -18,23 +51,7 @@ async def launching_configuration(request):
             "transactionId": "render-http-launching",
             "isSuccessful": True,
         },
-        "status": {"code": 200, "message": "IN_SERVICE"},
-        "app": {
-            "typeCode": "REAL",
-            "language": {"deviceLanguage": "ja"},
-            "termsService": {"showTermsFlag": False, "termsUrl": ""},
-            "loginUrls": {"gamebaseUrl": "https://gamebase-mock.onrender.com"},
-            "install": {"url": ""},
-            "customerService": {"accessInfo": "", "type": "", "url": ""},
-            "relatedUrls": {},
-            "idP": {},
-        },
-        "maintenance": None,
-        "notice": None,
-        "tcProduct": {
-            "gamebase": {"appKey": "render-local-gamebase"},
-            "tcLaunching": {"appKey": "render-local-launching"},
-        },
+        **launching_info(),
     })
 
 
@@ -71,32 +88,7 @@ async def websocket_handler(request):
         if api_id == "getLaunching":
             reply = {
                 "header": header,
-                "status": {
-                    "code": 200,
-                    "message": "IN_SERVICE",
-                },
-                "app": {
-                    "typeCode": "REAL",
-                    "language": {"deviceLanguage": "ja"},
-                    "termsService": {
-                        "showTermsFlag": False,
-                        "termsUrl": "",
-                    },
-                    "loginUrls": {
-                        "gamebaseUrl": "https://gamebase-mock.onrender.com",
-                    },
-                    "install": {"url": ""},
-                    "customerService": {"accessInfo": "", "type": "", "url": ""},
-                    "relatedUrls": {
-                        "csUrl": "",
-                        "personalInfoCollectionUrl": "",
-                        "punishRuleUrl": "",
-                        "termsUrl": "",
-                    },
-                    "idP": {},
-                },
-                "maintenance": None,
-                "notice": None,
+                **launching_info(),
                 "tcgbClient": {
                     "stability": {
                         "appKeyVersion": 1,
@@ -108,14 +100,6 @@ async def websocket_handler(request):
                     },
                     "forceRemoteSettings": {"log": {"policy": "", "reason": ""}},
                 },
-                "tcProduct": {
-                    "gamebase": {"appKey": "render-local-gamebase"},
-                    "tcLaunching": {"appKey": "render-local-launching"},
-                    "iap": {"appKey": "render-local-iap"},
-                    "push": {"appKey": "render-local-push"},
-                },
-                "tcIap": [],
-                "tcLaunching": "",
             }
         elif api_id == "getLaunchingStatus":
             reply = {
