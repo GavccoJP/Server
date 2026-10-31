@@ -23,7 +23,16 @@ def launching_info():
                     "punishRuleUrl": "",
                     "termsUrl": "",
                 },
-                "idP": {},
+                # Gamebase validates the selected provider against this map
+                # before it sends idPLogin. Guest requires an entry even
+                # though it doesn't use OAuth client credentials.
+                "idP": {
+                    "guest": {
+                        "clientId": "",
+                        "clientSecret": "",
+                        "additional": "",
+                    }
+                },
             },
             "maintenance": None,
             "notice": None,
