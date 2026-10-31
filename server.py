@@ -78,7 +78,9 @@ async def websocket_handler(request):
             request_data = {}
 
         request_log.append(request_data)
-        del request_log[:-50]
+        # Retain enough traffic to include authentication requests even when
+        # the SDK continues polling getLaunching in the background.
+        del request_log[:-1000]
 
         api_id = request_data.get("apiId")
         headers = request_data.get("headers", {})
