@@ -1,9 +1,25 @@
 import asyncio
 import json
 import os
-from aiohttp import web
+import sys
+from pathlib import Path
+from aiohttp import web, ClientSession, ClientError
 
 request_log = []
+game_api_process = None
+
+
+def redact(value):
+    if isinstance(value, dict):
+        return {
+            key: ("<redacted>" if any(word in key.lower() for word in ("token", "secret", "password", "authorization")) else redact(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact(item) for item in value]
+    return value
+
+
 
 
 def launching_info():
@@ -80,7 +96,7 @@ async def websocket_handler(request):
         except Exception:
             request_data = {}
 
-        request_log.append(request_data)
+        request_log.append(redact(request_data))
         # Retain enough traffic to include authentication requests even when
         # the SDK continues polling getLaunching in the background.
         del request_log[:-1000]
@@ -172,7 +188,49 @@ async def debug_requests(request):
     return web.json_response({"count": len(request_log), "requests": request_log})
 
 
+
+
+async def game_api_proxy(request):
+    target = f"http://127.0.0.1:18081{request.rel_url}"
+    headers = {k: v for k, v in request.headers.items()
+               if k.lower() not in {"host", "content-length", "connection", "transfer-encoding"}}
+    body = await request.read()
+    try:
+        async with ClientSession() as session:
+            async with session.request(request.method, target, data=body, headers=headers,
+                                      allow_redirects=False) as upstream:
+                payload = await upstream.read()
+                response_headers = {k: v for k, v in upstream.headers.items()
+                                    if k.lower() not in {"content-length", "connection", "transfer-encoding"}}
+                return web.Response(status=upstream.status, body=payload, headers=response_headers)
+    except ClientError as exc:
+        return web.Response(status=502, text=f"Game API backend unavailable: {exc}")
+
+
+async def start_game_api(app):
+    global game_api_process
+    import subprocess
+    env = os.environ.copy()
+    env["GAME_API_PORT"] = "18081"
+    backend = Path(__file__).with_name("game_api_backend.py")
+    game_api_process = subprocess.Popen([sys.executable, str(backend)], env=env)
+    await asyncio.sleep(0.5)
+
+
+async def stop_game_api(app):
+    global game_api_process
+    if game_api_process is not None and game_api_process.poll() is None:
+        game_api_process.terminate()
+        try:
+            await asyncio.to_thread(game_api_process.wait, 5)
+        except Exception:
+            game_api_process.kill()
+
+
 app = web.Application()
+app.on_startup.append(start_game_api)
+app.on_cleanup.append(stop_game_api)
+app.router.add_route("*", "/api/{tail:.*}", game_api_proxy)
 app.router.add_get("/healthz", health)
 app.router.add_get("/debug/requests", debug_requests)
 app.router.add_get("/launching/{service}/appkeys/{app_key}/configurations", launching_configuration)

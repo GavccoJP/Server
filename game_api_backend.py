@@ -1,0 +1,512 @@
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import os
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+def redact(value):
+    if isinstance(value, dict):
+        return {
+            key: ("<redacted>" if any(word in key.lower() for word in ("token", "secret", "password")) else redact(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact(item) for item in value]
+    return value
+
+
+def varint(value):
+    out = bytearray()
+    value = int(value)
+    while value > 0x7F:
+        out.append((value & 0x7F) | 0x80)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
+
+
+def pb_int(field, value):
+    return varint(field << 3) + varint(value)
+
+
+def pb_bytes(field, value):
+    return varint((field << 3) | 2) + varint(len(value)) + value
+
+
+STATE_PATH = Path(__file__).with_name("local_mock_account.json")
+STATE_LOCK = threading.RLock()
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
+SUPABASE_SECRET_KEY = os.environ.get("SUPABASE_SECRET_KEY", os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""))
+SUPABASE_ACCOUNT_ID = os.environ.get("SUPABASE_ACCOUNT_ID", "local-guest")
+
+# These IDs are present in the locally cached SD_CharacterInfo table. The
+# server rotates through them so a mock response does not repeat the same
+# tutorial/guarantee result forever.
+LOCAL_CHARACTER_IDS = [
+    "Alice", "Amelia", "Ashur", "Beni", "Belita", "Canna", "Daya",
+    "Diana", "Duedue", "Elena", "Erpin", "Espi", "Festa", "Fricle",
+    "Jade", "Kidian", "Kommy", "Levi", "Mago", "Marie", "Mayo",
+    "Meluna", "Ner", "Ricarong", "Rim", "Rohne", "Rufo", "Shady",
+    "Silphir", "Speaki", "Sylla", "Velvet",
+]
+
+STAGE_CLEAR_EXP = 100
+
+
+def ensure_state_shape(state):
+    """Migrate older local saves without discarding existing progress."""
+    defaults = {
+        "user_level": 1,
+        "user_exp": 0,
+        "represent_character": "Alice",
+        "profile_picture": "",
+        "background": "",
+        "character_state": {},
+        "owned_costumes": [],
+        "attendance_timestamp": 0,
+        "attendance_day": "",
+        "attendance_id": 1,
+        "attendance_step": 0,
+    }
+    for key, value in defaults.items():
+        state.setdefault(key, value)
+    if not state.get("represent_character") and state.get("characters"):
+        state["represent_character"] = state["characters"][0]
+    for character_id in state.get("characters", []):
+        state["character_state"].setdefault(character_id, {
+            "affinity": 0,
+            "skill_level": 1,
+            "piece_level": 0,
+            "artifacts": [0, 0, 0],
+            "worn_costume": "",
+        })
+    return state
+
+
+def load_state():
+    # Render Free's filesystem is ephemeral. When Supabase credentials are
+    # present, load the single mock account from PostgREST first.
+    if SUPABASE_URL and SUPABASE_SECRET_KEY:
+        try:
+            query = urllib.parse.urlencode({
+                "account_id": f"eq.{SUPABASE_ACCOUNT_ID}",
+                "select": "state",
+                "limit": "1",
+            })
+            req = urllib.request.Request(
+                f"{SUPABASE_URL}/rest/v1/game_state?{query}",
+                headers={
+                    "apikey": SUPABASE_SECRET_KEY,
+                },
+            )
+            with urllib.request.urlopen(req, timeout=15) as response:
+                rows = json.loads(response.read().decode("utf-8"))
+            if rows and isinstance(rows[0].get("state"), dict):
+                print(json.dumps({"state_source": "supabase", "account_id": SUPABASE_ACCOUNT_ID}), flush=True)
+                return ensure_state_shape(rows[0]["state"])
+        except Exception as exc:
+            raise RuntimeError(f"Supabase state load failed: {exc}") from exc
+
+    if STATE_PATH.exists():
+        try:
+            state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+            if isinstance(state, dict):
+                return ensure_state_shape(state)
+        except Exception as exc:
+            print(json.dumps({"state_load_error": str(exc)}), flush=True)
+    # Baseline matches the already-used local mock account: the earlier Alice
+    # result and displayed 300 star-candy reward are retained across restarts.
+    return {
+        "user_id": 1,
+        "nickname": "local_guest",
+        "gold": 100000,
+        "diamond": 1000,
+        "star_candy": 300,
+        "stamina": 100,
+        "characters": ["Alice"],
+        "gacha_count": 1,
+        "tutorial_done": True,
+        "main_chapter": 1,
+        "main_episode": 1,
+        "gacha_result_index": 1,
+        "user_level": 1,
+        "user_exp": 0,
+        "represent_character": "Alice",
+        "profile_picture": "",
+        "background": "",
+        "character_state": {"Alice": {
+            "affinity": 0, "skill_level": 1, "piece_level": 0,
+            "artifacts": [0, 0, 0], "worn_costume": "",
+        }},
+        "owned_costumes": [],
+        "attendance_timestamp": 0,
+        "attendance_day": "",
+        "attendance_id": 1,
+        "attendance_step": 0,
+    }
+
+
+STATE = load_state()
+
+
+def save_state():
+    temp_path = STATE_PATH.with_suffix(".json.tmp")
+    temp_path.write_text(json.dumps(STATE, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temp_path, STATE_PATH)
+    if SUPABASE_URL and SUPABASE_SECRET_KEY:
+        query = urllib.parse.urlencode({"on_conflict": "account_id"})
+        body = json.dumps({"account_id": SUPABASE_ACCOUNT_ID, "state": STATE}, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            f"{SUPABASE_URL}/rest/v1/game_state?{query}",
+            data=body,
+            method="POST",
+            headers={
+                "apikey": SUPABASE_SECRET_KEY,
+                "Content-Type": "application/json",
+                "Prefer": "resolution=merge-duplicates,return=minimal",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as response:
+                if response.status not in (200, 201, 204):
+                    raise RuntimeError(f"Supabase state save returned HTTP {response.status}")
+        except Exception as exc:
+            raise RuntimeError(f"Supabase state save failed: {exc}") from exc
+        print(json.dumps({"state_saved": "supabase", "account_id": SUPABASE_ACCOUNT_ID}), flush=True)
+
+
+if not STATE_PATH.exists():
+    save_state()
+
+
+def read_proto_fields(raw):
+    """Small protobuf wire reader for the scalar/string request fields."""
+    fields = []
+    pos = 0
+
+    def take_varint():
+        nonlocal pos
+        value = shift = 0
+        while pos < len(raw):
+            byte = raw[pos]
+            pos += 1
+            value |= (byte & 0x7f) << shift
+            if byte < 0x80:
+                return value
+            shift += 7
+            if shift > 63:
+                break
+        raise ValueError("invalid protobuf varint")
+
+    try:
+        while pos < len(raw):
+            key = take_varint()
+            number, wire = key >> 3, key & 7
+            if wire == 0:
+                fields.append((number, wire, take_varint()))
+            elif wire == 2:
+                size = take_varint()
+                value = raw[pos:pos + size]
+                if len(value) != size:
+                    raise ValueError("truncated protobuf field")
+                pos += size
+                fields.append((number, wire, value))
+            elif wire == 1:
+                pos += 8
+            elif wire == 5:
+                pos += 4
+            else:
+                raise ValueError("unsupported protobuf wire type")
+        return fields
+    except (ValueError, IndexError):
+        return []
+
+
+def character_record(character_id, character=None):
+    # PtUserCharacter: the client copies Artifacts into CharacterSettingData
+    # and CharacterSettingData.Get_Stats reads entry 0 unconditionally. An
+    # empty repeated field therefore throws ArgumentOutOfRangeException before
+    # Resp_UserInfo can finish. Three zero values encode the three empty
+    # artifact slots; the client converts these wire values to its -1 sentinel.
+    character = character or {}
+    artifacts = bytes(character.get("artifacts", [0, 0, 0]))
+    record = (
+        pb_bytes(1, character_id.encode("utf-8"))
+        + pb_int(2, character.get("affinity", 0))
+        + pb_bytes(3, artifacts)  # packed repeated int32: empty artifact slots
+        + pb_int(4, character.get("skill_level", 1))
+        + pb_int(5, character.get("piece_level", 0))
+    )
+    if character.get("worn_costume"):
+        record += pb_bytes(10, character["worn_costume"].encode("utf-8"))
+    return record
+
+
+def build_user_info():
+    with STATE_LOCK:
+        info = (pb_int(1, STATE["user_level"])
+                + pb_int(2, STATE["user_exp"])
+                + pb_bytes(3, STATE["nickname"].encode("utf-8")))
+        if STATE.get("represent_character"):
+            info += pb_bytes(5, STATE["represent_character"].encode("utf-8"))
+        if STATE.get("profile_picture"):
+            info += pb_bytes(4, STATE["profile_picture"].encode("utf-8"))
+        if STATE.get("background"):
+            info += pb_bytes(6, STATE["background"].encode("utf-8"))
+        wealth = (
+            pb_int(1, STATE["gold"])
+            + pb_int(2, STATE["diamond"])
+            + pb_int(8, STATE["star_candy"])
+        )
+        stamina = pb_int(1, STATE["stamina"]) + pb_int(2, int(time.time()))
+        achievements = pb_bytes(3, b"")  # PtDailyAchievement
+        maze = pb_bytes(4, b"")  # PtMazeStage
+        main_episode = pb_int(1, STATE["main_chapter"]) + pb_int(2, STATE["main_episode"])
+        game_meta = (
+            pb_int(1, 1 if STATE["tutorial_done"] else 0)
+            + pb_bytes(2, achievements)
+            + pb_bytes(5, main_episode)
+            + pb_bytes(6, b"")
+            + pb_bytes(7, maze)
+        )
+        characters = b"".join(
+            pb_bytes(1, character_record(cid, STATE["character_state"].get(cid, {})))
+            for cid in STATE["characters"]
+        )
+        attendance = (pb_int(1, STATE["attendance_timestamp"])
+                      + pb_int(2, STATE["attendance_id"])
+                      + pb_int(3, STATE["attendance_step"]))
+        check_meta = pb_bytes(1, attendance) + pb_bytes(2, b"") + pb_bytes(3, b"")
+        biz_meta = pb_bytes(1, b"") + pb_bytes(2, b"") + pb_bytes(3, b"")
+        inventory = b"".join(
+            pb_bytes(10, costume.encode("utf-8"))
+            for costume in sorted(set(STATE["owned_costumes"]))
+        )
+        return (
+            pb_int(2, 511) + pb_int(3, STATE["user_id"])
+            + pb_bytes(4, info)
+            + pb_bytes(5, wealth)
+            + pb_bytes(6, stamina)
+            + pb_bytes(7, characters)
+            + pb_bytes(8, inventory)
+            + pb_bytes(10, game_meta)
+            + pb_bytes(11, check_meta)
+            + pb_bytes(12, biz_meta)
+        )
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _handle(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length else b""
+        try:
+            parsed = json.loads(raw) if raw else None
+        except Exception:
+            parsed = {"protobuf_hex": raw.hex()}
+        print(json.dumps({
+            "method": self.command,
+            "path": self.path,
+            "headers": {key: ("<redacted>" if key.lower() in ("authorization", "cookie") else val)
+                        for key, val in self.headers.items()},
+            "body": redact(parsed),
+        }, ensure_ascii=False), flush=True)
+        # The game's custom REST API uses Protocol Buffers, not JSON.
+        # PtStringResp has enum code in field 1 (Succeed = 0) and string
+        # value in field 2. Field 1's zero value is omitted by protobuf.
+        if self.path.rstrip("/") == "/api/auth":
+            value = b"local-session-token"
+            payload = bytes((0x12, len(value))) + value
+        elif self.path.rstrip("/") == "/api/game/stage/start":
+            # Test-only local token. The client passes PtStringResp.Value into
+            # the local battle/tutorial loader; this is not an official token.
+            value = b"local-stage-token"
+            payload = bytes((0x12, len(value))) + value
+        elif self.path.rstrip("/") == "/api/game/stage/complete":
+            # Local clear reward: persist player EXP and return it as field 4.
+            with STATE_LOCK:
+                STATE["user_exp"] += STAGE_CLEAR_EXP
+                current_exp = STATE["user_exp"]
+                save_state()
+            payload = (pb_bytes(2, b"") + pb_bytes(3, b"")
+                       + pb_int(4, STAGE_CLEAR_EXP))
+            print(json.dumps({"stage_clear": "saved", "exp_awarded": STAGE_CLEAR_EXP,
+                              "user_exp": current_exp}, ensure_ascii=False), flush=True)
+        elif self.path.rstrip("/") == "/api/game/user/tutorial/complete":
+            # Local tutorial-only gacha result. SD_CharacterInfo in the cached
+            # game-data bundle contains Alice, so this avoids an empty/default
+            # result that previously resolved to the nonexistent Grade0 skin.
+            with STATE_LOCK:
+                if "Alice" not in STATE["characters"]:
+                    STATE["characters"].append("Alice")
+                    STATE["character_state"]["Alice"] = {
+                        "affinity": 0, "skill_level": 1, "piece_level": 0,
+                        "artifacts": [0, 0, 0], "worn_costume": "",
+                    }
+                STATE["tutorial_done"] = True
+                save_state()
+            payload = pb_bytes(2, b"Alice")
+        elif self.path.rstrip("/") == "/api/game/character/gacha":
+            # The local SD_GachaItem table defines Gacha_Character_Single as
+            # a 200-diamond draw. Treat the first mock draw as the already-used
+            # tutorial/free draw; subsequent draws persist their balance and
+            # roster. A repeated character converts to 300 star candy.
+            request_fields = read_proto_fields(raw)
+            request_id = next((value.decode("utf-8", "replace")
+                               for number, wire, value in request_fields
+                               if number == 2 and wire == 2), "")
+            with STATE_LOCK:
+                draw_cost = 200 if request_id.endswith("Single") else (2000 if request_id.endswith("Multi") else 0)
+                is_tutorial_free = STATE["gacha_count"] == 0
+                if draw_cost and not is_tutorial_free:
+                    STATE["diamond"] = max(0, STATE["diamond"] - draw_cost)
+                candidates = LOCAL_CHARACTER_IDS[STATE["gacha_result_index"]:] + LOCAL_CHARACTER_IDS[:STATE["gacha_result_index"]]
+                character_id = next((cid for cid in candidates if cid not in STATE["characters"]), "Alice")
+                duplicate = character_id in STATE["characters"]
+                if not duplicate:
+                    STATE["characters"].append(character_id)
+                    STATE["character_state"][character_id] = {
+                        "affinity": 0, "skill_level": 1, "piece_level": 0,
+                        "artifacts": [0, 0, 0], "worn_costume": "",
+                    }
+                star_candy_reward = 300 if duplicate else 0
+                if star_candy_reward:
+                    STATE["star_candy"] += star_candy_reward
+                STATE["gacha_result_index"] = (LOCAL_CHARACTER_IDS.index(character_id) + 1) % len(LOCAL_CHARACTER_IDS)
+                STATE["gacha_count"] += 1
+                save_state()
+            payload = pb_bytes(2, character_id.encode("utf-8"))
+            if star_candy_reward:
+                payload += pb_int(3, star_candy_reward)
+            print(json.dumps({"gacha_id": request_id, "result": character_id,
+                              "duplicate": duplicate, "diamond": STATE["diamond"],
+                              "roster_size": len(STATE["characters"])}, ensure_ascii=False), flush=True)
+        elif self.path.rstrip("/") == "/api/game/attend":
+            # Minimal local PtAttendResult for the attendance popup. Its
+            # schema is code=1, id=2, count=3, goods=4. The Goods submessage
+            # must be present: returning an empty response caused the client
+            # callback to dereference a null Goods object.
+            from datetime import datetime
+            today = datetime.now().astimezone().date().isoformat()
+            now = int(time.time())
+            with STATE_LOCK:
+                if STATE["attendance_day"] != today:
+                    STATE["attendance_day"] = today
+                    STATE["attendance_timestamp"] = now
+                    STATE["attendance_step"] = min(15, STATE["attendance_step"] + 1)
+                    save_state()
+                attendance_id = STATE["attendance_id"]
+                attendance_step = max(1, STATE["attendance_step"])
+            payload = (pb_int(2, attendance_id) + pb_int(3, attendance_step)
+                       + pb_bytes(4, b""))
+            print(json.dumps({"attendance": "claimed_once_per_local_day",
+                              "day": today, "step": attendance_step}, ensure_ascii=False), flush=True)
+        elif self.path.rstrip("/") == "/api/game/maze/start":
+            # PtMazeStartResp.stage is field 2. The client callback reads the
+            # nested stage object and generates the maze lineup from cached
+            # SD_MazeLineUpInfo; an empty top-level response leaves Stage null.
+            maze_stage = pb_int(1, 1) + pb_bytes(3, b"")
+            payload = pb_bytes(2, maze_stage)
+        elif self.path.rstrip("/") == "/api/game/user/info":
+            # PtUserResp: code=0 (Succeed), contain=511, local user id=1.
+            # Include the nested metadata messages too: Set_UserData directly
+            # dereferences several of these when Contain requests all fields.
+            payload = build_user_info()
+            with STATE_LOCK:
+                print(json.dumps({"user_info": "served", "roster": STATE["characters"],
+                                  "gold": STATE["gold"], "diamond": STATE["diamond"],
+                                  "star_candy": STATE["star_candy"],
+                                  "user_level": STATE["user_level"],
+                                  "user_exp": STATE["user_exp"],
+                                  "represent_character": STATE["represent_character"]},
+                             ensure_ascii=False), flush=True)
+        elif self.path.rstrip("/") == "/api/game/character/skill/enhance":
+            fields = read_proto_fields(raw)
+            character_id = next((v.decode("utf-8", "replace") for n, w, v in fields
+                                 if n == 1 and w == 2), "")
+            target_level = next((v for n, w, v in fields if n == 2 and w == 0), None)
+            with STATE_LOCK:
+                if character_id in STATE["characters"] and target_level is not None:
+                    STATE["character_state"].setdefault(character_id, {})["skill_level"] = target_level
+                    save_state()
+            payload = b""
+            print(json.dumps({"skill_level_saved": character_id,
+                              "target_level": target_level}, ensure_ascii=False), flush=True)
+        elif self.path.rstrip("/") in (
+            "/api/game/character/costume/buy",
+            "/api/game/character/costume/change",
+        ):
+            fields = read_proto_fields(raw)
+            character_id = next((v.decode("utf-8", "replace") for n, w, v in fields
+                                 if n == 1 and w == 2), "")
+            costume_id = next((v.decode("utf-8", "replace") for n, w, v in fields
+                               if n == 2 and w == 2), "")
+            with STATE_LOCK:
+                if character_id in STATE["characters"] and costume_id:
+                    if self.path.rstrip("/").endswith("/buy"):
+                        if costume_id not in STATE["owned_costumes"]:
+                            STATE["owned_costumes"].append(costume_id)
+                    else:
+                        STATE["character_state"].setdefault(character_id, {})["worn_costume"] = costume_id
+                        if costume_id not in STATE["owned_costumes"]:
+                            STATE["owned_costumes"].append(costume_id)
+                    save_state()
+            payload = b""
+            print(json.dumps({"costume_saved": self.path.rstrip("/"),
+                              "character": character_id, "costume": costume_id},
+                             ensure_ascii=False), flush=True)
+        elif self.path.rstrip("/") == "/api/game/user/represent_character":
+            fields = read_proto_fields(raw)
+            character_id = next((v.decode("utf-8", "replace") for n, w, v in fields
+                                 if n == 2 and w == 2), "")
+            with STATE_LOCK:
+                if character_id in STATE["characters"]:
+                    STATE["represent_character"] = character_id
+                    save_state()
+            payload = b""
+            print(json.dumps({"represent_character_saved": character_id}, ensure_ascii=False), flush=True)
+        elif self.path.rstrip("/") == "/api/game/user/profile":
+            fields = read_proto_fields(raw)
+            profile = next((v.decode("utf-8", "replace") for n, w, v in fields
+                            if n == 1 and w == 2), "")
+            with STATE_LOCK:
+                if profile:
+                    STATE["profile_picture"] = profile
+                    save_state()
+            payload = b""
+        else:
+            # An empty protobuf message is syntactically valid and lets us
+            # observe which API is requested next without fabricating data.
+            payload = b""
+        print(json.dumps({"response_path": self.path, "status": 200,
+                          "content_type": "application/x-protobuf",
+                          "response_length": len(payload), "response_hex": payload.hex()}, ensure_ascii=False), flush=True)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-protobuf")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    do_GET = _handle
+    do_POST = _handle
+    do_PUT = _handle
+    do_PATCH = _handle
+
+    def log_message(self, fmt, *args):
+        pass
+
+
+def serve_game_api():
+    port = int(os.environ.get("GAME_API_PORT", "18081"))
+    print(json.dumps({"local_api": "listening", "host": "127.0.0.1", "port": port,
+                      "state_file": str(STATE_PATH), "roster": STATE["characters"],
+                      "diamond": STATE["diamond"], "gacha_count": STATE["gacha_count"]}), flush=True)
+    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    serve_game_api()
