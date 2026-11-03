@@ -144,12 +144,12 @@ async def websocket_handler(request):
                 "header": header,
                 "member": {
                     "appId": "render-local",
-                    "userId": "local-guest-user",
+                    "userId": "ピカソ3号",
                     "valid": "Y",
                     "authList": [
                         {
                             "idPCode": "guest",
-                            "userId": "local-guest-user",
+                            "userId": "ピカソ3号",
                         }
                     ],
                 },
