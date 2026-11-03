@@ -44,7 +44,7 @@ STATE_PATH = Path(__file__).with_name("local_mock_account.json")
 STATE_LOCK = threading.RLock()
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_SECRET_KEY = os.environ.get("SUPABASE_SECRET_KEY", os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""))
-SUPABASE_ACCOUNT_ID = os.environ.get("SUPABASE_ACCOUNT_ID", "local-guest")
+SUPABASE_ACCOUNT_ID = os.environ.get("SUPABASE_ACCOUNT_ID", "ピカソ3号")
 INITIAL_GOLD = 123922
 INITIAL_DIAMOND = 2300
 BALANCE_MIGRATION_KEY = "balance_seed_2026_11_v1"
@@ -69,9 +69,9 @@ STAGE_CLEAR_GOLD_MAX = 70
 def ensure_state_shape(state):
     """Migrate older local saves without discarding existing progress."""
     defaults = {
-        "nickname": "local_guest",
-        "user_level": 1,
-        "user_exp": 0,
+        "nickname": "ピカソ3号",
+        "user_level": 6,
+        "user_exp": 30,
         "represent_character": "Alice",
         "profile_picture": "",
         "background": "",
@@ -132,7 +132,7 @@ def load_state():
     # result and displayed 300 star-candy reward are retained across restarts.
     return {
         "user_id": 1,
-        "nickname": "local_guest",
+        "nickname": "ピカソ3号",
         "gold": INITIAL_GOLD,
         "diamond": INITIAL_DIAMOND,
         "star_candy": 300,
