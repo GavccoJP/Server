@@ -184,12 +184,6 @@ async def websocket_handler(request):
     return ws
 
 
-async def debug_requests(request):
-    return web.json_response({"count": len(request_log), "requests": request_log})
-
-
-
-
 async def game_api_proxy(request):
     target = f"http://127.0.0.1:18081{request.rel_url}"
     headers = {k: v for k, v in request.headers.items()
@@ -232,7 +226,6 @@ app.on_startup.append(start_game_api)
 app.on_cleanup.append(stop_game_api)
 app.router.add_route("*", "/api/{tail:.*}", game_api_proxy)
 app.router.add_get("/healthz", health)
-app.router.add_get("/debug/requests", debug_requests)
 app.router.add_get("/launching/{service}/appkeys/{app_key}/configurations", launching_configuration)
 app.router.add_get("/lh", websocket_handler)
 
