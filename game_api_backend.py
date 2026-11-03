@@ -2,6 +2,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -43,6 +44,9 @@ STATE_LOCK = threading.RLock()
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_SECRET_KEY = os.environ.get("SUPABASE_SECRET_KEY", os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""))
 SUPABASE_ACCOUNT_ID = os.environ.get("SUPABASE_ACCOUNT_ID", "local-guest")
+INITIAL_GOLD = 123922
+INITIAL_DIAMOND = 2300
+BALANCE_MIGRATION_KEY = "balance_seed_2026_11_v1"
 
 # These IDs are present in the locally cached SD_CharacterInfo table. The
 # server rotates through them so a mock response does not repeat the same
@@ -61,6 +65,7 @@ STAGE_CLEAR_EXP = 100
 def ensure_state_shape(state):
     """Migrate older local saves without discarding existing progress."""
     defaults = {
+        "nickname": "local_guest",
         "user_level": 1,
         "user_exp": 0,
         "represent_character": "Alice",
@@ -124,8 +129,8 @@ def load_state():
     return {
         "user_id": 1,
         "nickname": "local_guest",
-        "gold": 100000,
-        "diamond": 1000,
+        "gold": INITIAL_GOLD,
+        "diamond": INITIAL_DIAMOND,
         "star_candy": 300,
         "stamina": 100,
         "characters": ["Alice"],
@@ -154,6 +159,19 @@ def load_state():
 STATE = load_state()
 
 
+def apply_initial_balance_once():
+    """Set the requested starting balances once without resetting future play."""
+    if STATE.get(BALANCE_MIGRATION_KEY):
+        return
+    with STATE_LOCK:
+        if STATE.get(BALANCE_MIGRATION_KEY):
+            return
+        STATE["gold"] = INITIAL_GOLD
+        STATE["diamond"] = INITIAL_DIAMOND
+        STATE[BALANCE_MIGRATION_KEY] = True
+        save_state()
+
+
 def save_state():
     temp_path = STATE_PATH.with_suffix(".json.tmp")
     temp_path.write_text(json.dumps(STATE, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -178,6 +196,9 @@ def save_state():
         except Exception as exc:
             raise RuntimeError(f"Supabase state save failed: {exc}") from exc
         print(json.dumps({"state_saved": "supabase", "account_id": SUPABASE_ACCOUNT_ID}), flush=True)
+
+
+apply_initial_balance_once()
 
 
 if not STATE_PATH.exists():
@@ -391,10 +412,12 @@ class Handler(BaseHTTPRequestHandler):
             # must be present: returning an empty response caused the client
             # callback to dereference a null Goods object.
             from datetime import datetime
-            today = datetime.now().astimezone().date().isoformat()
+            from zoneinfo import ZoneInfo
+            today = datetime.now(ZoneInfo(os.environ.get("GAME_TIMEZONE", "Asia/Tokyo"))).date().isoformat()
             now = int(time.time())
             with STATE_LOCK:
-                if STATE["attendance_day"] != today:
+                newly_claimed = STATE["attendance_day"] != today
+                if newly_claimed:
                     STATE["attendance_day"] = today
                     STATE["attendance_timestamp"] = now
                     STATE["attendance_step"] = min(15, STATE["attendance_step"] + 1)
@@ -403,8 +426,9 @@ class Handler(BaseHTTPRequestHandler):
                 attendance_step = max(1, STATE["attendance_step"])
             payload = (pb_int(2, attendance_id) + pb_int(3, attendance_step)
                        + pb_bytes(4, b""))
-            print(json.dumps({"attendance": "claimed_once_per_local_day",
-                              "day": today, "step": attendance_step}, ensure_ascii=False), flush=True)
+            print(json.dumps({"attendance": "claimed" if newly_claimed else "already_claimed",
+                              "day": today, "step": attendance_step,
+                              "goods_awarded": False}, ensure_ascii=False), flush=True)
         elif self.path.rstrip("/") == "/api/game/maze/start":
             # PtMazeStartResp.stage is field 2. The client callback reads the
             # nested stage object and generates the maze lineup from cached
@@ -478,6 +502,23 @@ class Handler(BaseHTTPRequestHandler):
                     STATE["profile_picture"] = profile
                     save_state()
             payload = b""
+        elif re.search(r"(?:nickname|nick[_-]?name|setnick|rename)",
+                       urllib.parse.urlparse(self.path).path, re.IGNORECASE):
+            fields = read_proto_fields(raw)
+            candidates = [value.decode("utf-8", "replace").strip()
+                          for number, wire, value in fields
+                          if wire == 2 and isinstance(value, bytes)]
+            new_nickname = next((value for value in reversed(candidates)
+                                 if value and len(value) <= 32), "")
+            with STATE_LOCK:
+                if new_nickname:
+                    STATE["nickname"] = new_nickname
+                    save_state()
+            payload = b""
+            print(json.dumps({"nickname_saved": bool(new_nickname),
+                              "nickname": new_nickname if new_nickname else None,
+                              "path": urllib.parse.urlparse(self.path).path},
+                             ensure_ascii=False), flush=True)
         else:
             # An empty protobuf message is syntactically valid and lets us
             # observe which API is requested next without fabricating data.
