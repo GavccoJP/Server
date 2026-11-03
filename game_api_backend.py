@@ -2,6 +2,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import os
+import random
 import re
 import threading
 import time
@@ -59,7 +60,10 @@ LOCAL_CHARACTER_IDS = [
     "Silphir", "Speaki", "Sylla", "Velvet",
 ]
 
-STAGE_CLEAR_EXP = 100
+STAGE_CLEAR_EXP = 10
+STAGE_CLEAR_DIAMOND = 10
+STAGE_CLEAR_GOLD_MIN = 50
+STAGE_CLEAR_GOLD_MAX = 70
 
 
 def ensure_state_shape(state):
@@ -348,15 +352,30 @@ class Handler(BaseHTTPRequestHandler):
             value = b"local-stage-token"
             payload = bytes((0x12, len(value))) + value
         elif self.path.rstrip("/") == "/api/game/stage/complete":
-            # Local clear reward: persist player EXP and return it as field 4.
+            # Local-only clear rewards. The response's known EXP field is
+            # returned to the game; balances are persisted and included in
+            # the next /user/info response. Do not invent protobuf fields for
+            # currency without the game's response schema.
+            gold_reward = random.randint(STAGE_CLEAR_GOLD_MIN, STAGE_CLEAR_GOLD_MAX)
             with STATE_LOCK:
                 STATE["user_exp"] += STAGE_CLEAR_EXP
+                STATE["diamond"] += STAGE_CLEAR_DIAMOND
+                STATE["gold"] += gold_reward
                 current_exp = STATE["user_exp"]
+                current_diamond = STATE["diamond"]
+                current_gold = STATE["gold"]
                 save_state()
             payload = (pb_bytes(2, b"") + pb_bytes(3, b"")
                        + pb_int(4, STAGE_CLEAR_EXP))
-            print(json.dumps({"stage_clear": "saved", "exp_awarded": STAGE_CLEAR_EXP,
-                              "user_exp": current_exp}, ensure_ascii=False), flush=True)
+            print(json.dumps({
+                "stage_clear": "saved",
+                "exp_awarded": STAGE_CLEAR_EXP,
+                "diamond_awarded": STAGE_CLEAR_DIAMOND,
+                "gold_awarded": gold_reward,
+                "user_exp": current_exp,
+                "diamond": current_diamond,
+                "gold": current_gold,
+            }, ensure_ascii=False), flush=True)
         elif self.path.rstrip("/") == "/api/game/user/tutorial/complete":
             # Local tutorial-only gacha result. SD_CharacterInfo in the cached
             # game-data bundle contains Alice, so this avoids an empty/default
