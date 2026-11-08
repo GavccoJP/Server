@@ -49,6 +49,9 @@ INITIAL_GOLD = 123922
 INITIAL_DIAMOND = 2300
 BALANCE_MIGRATION_KEY = "balance_seed_2026_11_v1"
 GACHA_PROGRESS_SEED_KEY = "gacha_progress_seed_2026_11_v1"
+BATTLE_PROGRESS_SEED_KEY = "battle_progress_seed_2026_11_v1"
+BATTLE_NORMAL_STAGE_5_10_ID = 58
+BATTLE_DIAMOND_BALANCE = 2830
 
 # These IDs are present in the locally cached SD_CharacterInfo table. The
 # server rotates through them so a mock response does not repeat the same
@@ -87,6 +90,7 @@ def ensure_state_shape(state):
         "attendance_step": 0,
         "last_started_stage": None,
         "completed_stages": [],
+        "adventure_normal_stage_id": 0,
     }
     for key, value in defaults.items():
         state.setdefault(key, value)
@@ -216,6 +220,33 @@ def apply_gacha_progress_seed_once():
         save_state()
 
 
+def apply_battle_progress_seed_once():
+    """Correct the earlier story-stage seed and set normal battle progress to 5-10 once."""
+    if STATE.get(BATTLE_PROGRESS_SEED_KEY):
+        return
+    with STATE_LOCK:
+        if STATE.get(BATTLE_PROGRESS_SEED_KEY):
+            return
+
+        # The prior test seed accidentally changed story episode progress and
+        # inserted synthetic story-clear records. Undo only those test records.
+        if STATE.get(GACHA_PROGRESS_SEED_KEY):
+            if (int(STATE.get("main_chapter", 1)), int(STATE.get("main_episode", 1))) == (5, 10):
+                STATE["main_chapter"], STATE["main_episode"] = 2, 8
+            STATE["completed_stages"] = [
+                item for item in STATE.setdefault("completed_stages", [])
+                if not (isinstance(item, dict) and item.get("seeded_for_test"))
+            ]
+
+        STATE["diamond"] = BATTLE_DIAMOND_BALANCE
+        STATE["adventure_normal_stage_id"] = max(
+            int(STATE.get("adventure_normal_stage_id", 0)),
+            BATTLE_NORMAL_STAGE_5_10_ID,
+        )
+        STATE[BATTLE_PROGRESS_SEED_KEY] = True
+        save_state()
+
+
 def save_state():
     temp_path = STATE_PATH.with_suffix(".json.tmp")
     temp_path.write_text(json.dumps(STATE, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -244,6 +275,7 @@ def save_state():
 
 apply_initial_balance_once()
 apply_gacha_progress_seed_once()
+apply_battle_progress_seed_once()
 
 
 if not STATE_PATH.exists():
@@ -333,9 +365,14 @@ def build_user_info():
         achievements = pb_bytes(3, b"")  # PtDailyAchievement
         maze = pb_bytes(4, b"")  # PtMazeStage
         main_episode = pb_int(1, STATE["main_chapter"]) + pb_int(2, STATE["main_episode"])
+        # PtUserGameMeta.Adv map: key 1 = normal adventure, value = its
+        # normalStageId. In SD_VillageInfo, Adv village 5 has normal stage
+        # IDs 49..60, so 5-10 corresponds to ID 58.
+        adv = pb_bytes(1, pb_int(1, 1) + pb_int(2, int(STATE["adventure_normal_stage_id"])))
         game_meta = (
             pb_int(1, 1 if STATE["tutorial_done"] else 0)
             + pb_bytes(2, achievements)
+            + pb_bytes(3, adv)
             + pb_bytes(5, main_episode)
             + pb_bytes(6, b"")
             + pb_bytes(7, maze)
@@ -422,6 +459,12 @@ class Handler(BaseHTTPRequestHandler):
                         if 1 <= chapter <= 99 and 1 <= episode <= 999:
                             current = (int(STATE.get("main_chapter", 1)), int(STATE.get("main_episode", 1)))
                             STATE["main_chapter"], STATE["main_episode"] = max(current, (chapter, episode))
+                    elif stage.get("stage_type") == 1:  # PtStageType.Adv (normal battle)
+                        stage_id = int(stage.get("id", 0) or 0)
+                        if stage_id > 0:
+                            STATE["adventure_normal_stage_id"] = max(
+                                int(STATE.get("adventure_normal_stage_id", 0)), stage_id
+                            )
                 STATE["last_started_stage"] = None
                 STATE["user_exp"] += STAGE_CLEAR_EXP
                 leveled_up = 0
