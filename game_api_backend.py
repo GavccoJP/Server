@@ -64,6 +64,8 @@ STAGE_CLEAR_EXP = 10
 STAGE_CLEAR_DIAMOND = 10
 STAGE_CLEAR_GOLD_MIN = 50
 STAGE_CLEAR_GOLD_MAX = 70
+USER_LEVEL_EXP_STEP = max(1, int(os.environ.get("USER_LEVEL_EXP_STEP", "100")))
+MAX_MOCK_GACHA_DRAWS = 10
 
 
 def ensure_state_shape(state):
@@ -82,9 +84,17 @@ def ensure_state_shape(state):
         "attendance_reward_day": "",
         "attendance_id": 1,
         "attendance_step": 0,
+        "last_started_stage": None,
+        "completed_stages": [],
     }
     for key, value in defaults.items():
         state.setdefault(key, value)
+    # Preserve the explicitly requested story checkpoint across upgrades of
+    # an older saved account. The available story-table ceiling is not in the
+    # APK's local bundle, so do not fabricate a higher chapter/episode value.
+    current_story = (int(state.get("main_chapter", 1)), int(state.get("main_episode", 1)))
+    if current_story < (2, 8):
+        state["main_chapter"], state["main_episode"] = 2, 8
     if not state.get("represent_character") and state.get("characters"):
         state["represent_character"] = state["characters"][0]
     for character_id in state.get("characters", []):
@@ -351,6 +361,17 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.rstrip("/") == "/api/game/stage/start":
             # Test-only local token. The client passes PtStringResp.Value into
             # the local battle/tutorial loader; this is not an official token.
+            fields = read_proto_fields(raw)
+            stage = {
+                "stage_type": next((int(v) for n, w, v in fields if n == 1 and w == 0), 0),
+                "id": next((int(v) for n, w, v in fields if n == 2 and w == 0), 0),
+                "episode": next((int(v) for n, w, v in fields if n == 3 and w == 0), 0),
+                "started_at": int(time.time()),
+            }
+            with STATE_LOCK:
+                STATE["last_started_stage"] = stage
+                save_state()
+            print(json.dumps({"stage_started": stage}, ensure_ascii=False), flush=True)
             value = b"local-stage-token"
             payload = bytes((0x12, len(value))) + value
         elif self.path.rstrip("/") == "/api/game/stage/complete":
@@ -360,7 +381,25 @@ class Handler(BaseHTTPRequestHandler):
             # currency without the game's response schema.
             gold_reward = random.randint(STAGE_CLEAR_GOLD_MIN, STAGE_CLEAR_GOLD_MAX)
             with STATE_LOCK:
+                stage = STATE.get("last_started_stage")
+                if stage:
+                    completed = STATE.setdefault("completed_stages", [])
+                    stage_key = f"{stage.get('stage_type', 0)}:{stage.get('id', 0)}:{stage.get('episode', 0)}"
+                    if stage_key not in {item.get("key") for item in completed if isinstance(item, dict)}:
+                        completed.append({**stage, "key": stage_key, "completed_at": int(time.time())})
+                    if stage.get("stage_type") == 11:  # PtStageType.MainEpisode
+                        chapter = int(stage.get("id", 0) or 0)
+                        episode = int(stage.get("episode", 0) or 0)
+                        if 1 <= chapter <= 99 and 1 <= episode <= 999:
+                            current = (int(STATE.get("main_chapter", 1)), int(STATE.get("main_episode", 1)))
+                            STATE["main_chapter"], STATE["main_episode"] = max(current, (chapter, episode))
+                STATE["last_started_stage"] = None
                 STATE["user_exp"] += STAGE_CLEAR_EXP
+                leveled_up = 0
+                while STATE["user_exp"] >= USER_LEVEL_EXP_STEP:
+                    STATE["user_exp"] -= USER_LEVEL_EXP_STEP
+                    STATE["user_level"] += 1
+                    leveled_up += 1
                 STATE["diamond"] += STAGE_CLEAR_DIAMOND
                 STATE["gold"] += gold_reward
                 current_exp = STATE["user_exp"]
@@ -375,6 +414,9 @@ class Handler(BaseHTTPRequestHandler):
                 "diamond_awarded": STAGE_CLEAR_DIAMOND,
                 "gold_awarded": gold_reward,
                 "user_exp": current_exp,
+                "user_level": STATE["user_level"],
+                "levels_gained": leveled_up,
+                "level_exp_step": USER_LEVEL_EXP_STEP,
                 "diamond": current_diamond,
                 "gold": current_gold,
             }, ensure_ascii=False), flush=True)
@@ -402,30 +444,40 @@ class Handler(BaseHTTPRequestHandler):
                                for number, wire, value in request_fields
                                if number == 2 and wire == 2), "")
             with STATE_LOCK:
-                draw_cost = 200 if request_id.endswith("Single") else (2000 if request_id.endswith("Multi") else 0)
+                is_multi = request_id.endswith("Multi")
+                draw_count = MAX_MOCK_GACHA_DRAWS if is_multi else 1
+                draw_cost = 200 * draw_count if request_id.endswith(("Single", "Multi")) else 0
                 is_tutorial_free = STATE["gacha_count"] == 0
                 if draw_cost and not is_tutorial_free:
                     STATE["diamond"] = max(0, STATE["diamond"] - draw_cost)
-                candidates = LOCAL_CHARACTER_IDS[STATE["gacha_result_index"]:] + LOCAL_CHARACTER_IDS[:STATE["gacha_result_index"]]
-                character_id = next((cid for cid in candidates if cid not in STATE["characters"]), "Alice")
-                duplicate = character_id in STATE["characters"]
-                if not duplicate:
-                    STATE["characters"].append(character_id)
-                    STATE["character_state"][character_id] = {
-                        "affinity": 0, "skill_level": 1, "piece_level": 0,
-                        "artifacts": [0, 0, 0], "worn_costume": "",
-                    }
-                star_candy_reward = 300 if duplicate else 0
+                results = []
+                duplicate_count = 0
+                for _ in range(draw_count):
+                    start = int(STATE.get("gacha_result_index", 0)) % len(LOCAL_CHARACTER_IDS)
+                    candidates = LOCAL_CHARACTER_IDS[start:] + LOCAL_CHARACTER_IDS[:start]
+                    character_id = next((cid for cid in candidates if cid not in STATE["characters"]), "Alice")
+                    duplicate = character_id in STATE["characters"]
+                    if not duplicate:
+                        STATE["characters"].append(character_id)
+                        STATE["character_state"][character_id] = {
+                            "affinity": 0, "skill_level": 1, "piece_level": 0,
+                            "artifacts": [0, 0, 0], "worn_costume": "",
+                        }
+                    else:
+                        duplicate_count += 1
+                    results.append(character_id)
+                    STATE["gacha_result_index"] = (LOCAL_CHARACTER_IDS.index(character_id) + 1) % len(LOCAL_CHARACTER_IDS)
+                star_candy_reward = 300 * duplicate_count
                 if star_candy_reward:
                     STATE["star_candy"] += star_candy_reward
-                STATE["gacha_result_index"] = (LOCAL_CHARACTER_IDS.index(character_id) + 1) % len(LOCAL_CHARACTER_IDS)
-                STATE["gacha_count"] += 1
+                STATE["gacha_count"] += draw_count
                 save_state()
-            payload = pb_bytes(2, character_id.encode("utf-8"))
+            payload = b"".join(pb_bytes(2, character_id.encode("utf-8")) for character_id in results)
             if star_candy_reward:
                 payload += pb_int(3, star_candy_reward)
-            print(json.dumps({"gacha_id": request_id, "result": character_id,
-                              "duplicate": duplicate, "diamond": STATE["diamond"],
+            print(json.dumps({"gacha_id": request_id, "results": results,
+                              "draw_count": draw_count, "duplicates": duplicate_count,
+                              "star_candy_awarded": star_candy_reward, "diamond": STATE["diamond"],
                               "roster_size": len(STATE["characters"])}, ensure_ascii=False), flush=True)
         elif self.path.rstrip("/") == "/api/game/attend":
             # PtAttendResult: code=1, id=2, count=3, goods=4. The popup request
