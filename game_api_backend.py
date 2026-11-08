@@ -48,6 +48,7 @@ SUPABASE_ACCOUNT_ID = os.environ.get("SUPABASE_ACCOUNT_ID", "ピカソ3号")
 INITIAL_GOLD = 123922
 INITIAL_DIAMOND = 2300
 BALANCE_MIGRATION_KEY = "balance_seed_2026_11_v1"
+GACHA_PROGRESS_SEED_KEY = "gacha_progress_seed_2026_11_v1"
 
 # These IDs are present in the locally cached SD_CharacterInfo table. The
 # server rotates through them so a mock response does not repeat the same
@@ -188,6 +189,33 @@ def apply_initial_balance_once():
         save_state()
 
 
+def apply_gacha_progress_seed_once():
+    """Prepare the requested local test account once; preserve later play."""
+    if STATE.get(GACHA_PROGRESS_SEED_KEY):
+        return
+    with STATE_LOCK:
+        if STATE.get(GACHA_PROGRESS_SEED_KEY):
+            return
+        STATE["diamond"] = 1650
+        current_story = (int(STATE.get("main_chapter", 1)), int(STATE.get("main_episode", 1)))
+        STATE["main_chapter"], STATE["main_episode"] = max(current_story, (5, 10))
+        completed = STATE.setdefault("completed_stages", [])
+        existing = {item.get("key") for item in completed if isinstance(item, dict)}
+        for episode in range(1, 11):
+            key = f"11:5:{episode}"
+            if key not in existing:
+                completed.append({
+                    "stage_type": 11,
+                    "id": 5,
+                    "episode": episode,
+                    "key": key,
+                    "completed_at": int(time.time()),
+                    "seeded_for_test": True,
+                })
+        STATE[GACHA_PROGRESS_SEED_KEY] = True
+        save_state()
+
+
 def save_state():
     temp_path = STATE_PATH.with_suffix(".json.tmp")
     temp_path.write_text(json.dumps(STATE, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -215,6 +243,7 @@ def save_state():
 
 
 apply_initial_balance_once()
+apply_gacha_progress_seed_once()
 
 
 if not STATE_PATH.exists():
