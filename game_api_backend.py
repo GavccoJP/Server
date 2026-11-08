@@ -79,6 +79,7 @@ def ensure_state_shape(state):
         "owned_costumes": [],
         "attendance_timestamp": 0,
         "attendance_day": "",
+        "attendance_reward_day": "",
         "attendance_id": 1,
         "attendance_step": 0,
     }
@@ -155,6 +156,7 @@ def load_state():
         "owned_costumes": [],
         "attendance_timestamp": 0,
         "attendance_day": "",
+        "attendance_reward_day": "",
         "attendance_id": 1,
         "attendance_step": 0,
     }
@@ -426,28 +428,51 @@ class Handler(BaseHTTPRequestHandler):
                               "duplicate": duplicate, "diamond": STATE["diamond"],
                               "roster_size": len(STATE["characters"])}, ensure_ascii=False), flush=True)
         elif self.path.rstrip("/") == "/api/game/attend":
-            # Minimal local PtAttendResult for the attendance popup. Its
-            # schema is code=1, id=2, count=3, goods=4. The Goods submessage
-            # must be present: returning an empty response caused the client
-            # callback to dereference a null Goods object.
+            # PtAttendResult: code=1, id=2, count=3, goods=4. The popup request
+            # also acts as the local claim operation, so persist the claim and
+            # balance together and never grant twice on retries/reopens.
             from datetime import datetime
             from zoneinfo import ZoneInfo
             today = datetime.now(ZoneInfo(os.environ.get("GAME_TIMEZONE", "Asia/Tokyo"))).date().isoformat()
             now = int(time.time())
             with STATE_LOCK:
+                old_values = {
+                    key: STATE.get(key)
+                    for key in ("attendance_day", "attendance_reward_day",
+                                "attendance_timestamp", "attendance_step", "star_candy")
+                }
                 newly_claimed = STATE["attendance_day"] != today
                 if newly_claimed:
                     STATE["attendance_day"] = today
                     STATE["attendance_timestamp"] = now
                     STATE["attendance_step"] = min(15, STATE["attendance_step"] + 1)
-                    save_state()
+                reward_awarded = STATE["attendance_reward_day"] != today
+                if reward_awarded:
+                    # The visible first-day attendance tile is 1,000 StarCandy.
+                    # The game schema defines this as PtGoodsPackage field 9.
+                    STATE["star_candy"] += 1000
+                    STATE["attendance_reward_day"] = today
+                if newly_claimed or reward_awarded:
+                    try:
+                        save_state()
+                    except Exception:
+                        for key, value in old_values.items():
+                            if value is None:
+                                STATE.pop(key, None)
+                            else:
+                                STATE[key] = value
+                        raise
                 attendance_id = STATE["attendance_id"]
                 attendance_step = max(1, STATE["attendance_step"])
+                star_candy = STATE["star_candy"]
+            goods = pb_int(9, 1000) if reward_awarded else b""
             payload = (pb_int(2, attendance_id) + pb_int(3, attendance_step)
-                       + pb_bytes(4, b""))
+                       + pb_bytes(4, goods))
             print(json.dumps({"attendance": "claimed" if newly_claimed else "already_claimed",
                               "day": today, "step": attendance_step,
-                              "goods_awarded": False}, ensure_ascii=False), flush=True)
+                              "goods_awarded": reward_awarded,
+                              "star_candy_awarded": 1000 if reward_awarded else 0,
+                              "star_candy": star_candy}, ensure_ascii=False), flush=True)
         elif self.path.rstrip("/") == "/api/game/maze/start":
             # PtMazeStartResp.stage is field 2. The client callback reads the
             # nested stage object and generates the maze lineup from cached
