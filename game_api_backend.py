@@ -6,6 +6,7 @@ import random
 import re
 import threading
 import time
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -50,6 +51,7 @@ INITIAL_DIAMOND = 2300
 BALANCE_MIGRATION_KEY = "balance_seed_2026_11_v1"
 GACHA_PROGRESS_SEED_KEY = "gacha_progress_seed_2026_11_v1"
 BATTLE_PROGRESS_SEED_KEY = "battle_progress_seed_2026_11_v1"
+BATTLE_STAGE_CHECKPOINT_KEY = "battle_stage_checkpoint_2026_11_v2"
 BATTLE_NORMAL_STAGE_5_10_ID = 58
 BATTLE_DIAMOND_BALANCE = 2830
 
@@ -89,7 +91,11 @@ def ensure_state_shape(state):
         "attendance_id": 1,
         "attendance_step": 0,
         "last_started_stage": None,
+        "active_stage_tokens": {},
         "completed_stages": [],
+        "completed_battle_stages": [],
+        "completed_battle_stage_ids": [],
+        "last_cleared_battle_stage": None,
         "adventure_normal_stage_id": 0,
     }
     for key, value in defaults.items():
@@ -223,6 +229,30 @@ def apply_gacha_progress_seed_once():
 def apply_battle_progress_seed_once():
     """Correct the earlier story-stage seed and set normal battle progress to 5-10 once."""
     if STATE.get(BATTLE_PROGRESS_SEED_KEY):
+        # Re-assert the combat checkpoint once in case the earlier progress
+        # watermark was not picked up by the client after its first migration.
+        if not STATE.get(BATTLE_STAGE_CHECKPOINT_KEY):
+            with STATE_LOCK:
+                STATE["adventure_normal_stage_id"] = max(
+                    int(STATE.get("adventure_normal_stage_id", 0)),
+                    BATTLE_NORMAL_STAGE_5_10_ID,
+                )
+                battle_ids = set(int(value) for value in STATE.get("completed_battle_stage_ids", []))
+                battle_ids.add(BATTLE_NORMAL_STAGE_5_10_ID)
+                STATE["completed_battle_stage_ids"] = sorted(battle_ids)
+                stage_key = f"1:{BATTLE_NORMAL_STAGE_5_10_ID}:0"
+                completed = STATE.setdefault("completed_stages", [])
+                if stage_key not in {item.get("key") for item in completed if isinstance(item, dict)}:
+                    completed.append({
+                        "stage_type": 1,
+                        "id": BATTLE_NORMAL_STAGE_5_10_ID,
+                        "episode": 0,
+                        "key": stage_key,
+                        "completed_at": int(time.time()),
+                        "seeded_for_test": True,
+                    })
+                STATE[BATTLE_STAGE_CHECKPOINT_KEY] = True
+                save_state()
         return
     with STATE_LOCK:
         if STATE.get(BATTLE_PROGRESS_SEED_KEY):
@@ -243,7 +273,22 @@ def apply_battle_progress_seed_once():
             int(STATE.get("adventure_normal_stage_id", 0)),
             BATTLE_NORMAL_STAGE_5_10_ID,
         )
+        STATE["completed_battle_stage_ids"] = sorted(set(
+            int(value) for value in STATE.get("completed_battle_stage_ids", [])
+        ) | {BATTLE_NORMAL_STAGE_5_10_ID})
+        stage_key = f"1:{BATTLE_NORMAL_STAGE_5_10_ID}:0"
+        completed = STATE.setdefault("completed_stages", [])
+        if stage_key not in {item.get("key") for item in completed if isinstance(item, dict)}:
+            completed.append({
+                "stage_type": 1,
+                "id": BATTLE_NORMAL_STAGE_5_10_ID,
+                "episode": 0,
+                "key": stage_key,
+                "completed_at": int(time.time()),
+                "seeded_for_test": True,
+            })
         STATE[BATTLE_PROGRESS_SEED_KEY] = True
+        STATE[BATTLE_STAGE_CHECKPOINT_KEY] = True
         save_state()
 
 
@@ -425,8 +470,9 @@ class Handler(BaseHTTPRequestHandler):
             value = b"local-session-token"
             payload = bytes((0x12, len(value))) + value
         elif self.path.rstrip("/") == "/api/game/stage/start":
-            # Test-only local token. The client passes PtStringResp.Value into
-            # the local battle/tutorial loader; this is not an official token.
+            # PtStage fields: 1=stage type, 2=id, 3=episode. Return a unique
+            # opaque token and persist its stage association so a later clear
+            # can still be matched after a Render process restart.
             fields = read_proto_fields(raw)
             stage = {
                 "stage_type": next((int(v) for n, w, v in fields if n == 1 and w == 0), 0),
@@ -434,11 +480,13 @@ class Handler(BaseHTTPRequestHandler):
                 "episode": next((int(v) for n, w, v in fields if n == 3 and w == 0), 0),
                 "started_at": int(time.time()),
             }
+            stage_token = "local-stage-" + uuid.uuid4().hex
             with STATE_LOCK:
                 STATE["last_started_stage"] = stage
+                STATE.setdefault("active_stage_tokens", {})[stage_token] = stage
                 save_state()
             print(json.dumps({"stage_started": stage}, ensure_ascii=False), flush=True)
-            value = b"local-stage-token"
+            value = stage_token.encode("ascii")
             payload = bytes((0x12, len(value))) + value
         elif self.path.rstrip("/") == "/api/game/stage/complete":
             # Local-only clear rewards. The response's known EXP field is
@@ -446,8 +494,17 @@ class Handler(BaseHTTPRequestHandler):
             # the next /user/info response. Do not invent protobuf fields for
             # currency without the game's response schema.
             gold_reward = random.randint(STAGE_CLEAR_GOLD_MIN, STAGE_CLEAR_GOLD_MAX)
+            fields = read_proto_fields(raw)
+            stage_token = next((value.decode("utf-8", "replace")
+                                for number, wire, value in fields
+                                if number == 2 and wire == 2), "")
             with STATE_LOCK:
-                stage = STATE.get("last_started_stage")
+                active_tokens = STATE.setdefault("active_stage_tokens", {})
+                stage = active_tokens.pop(stage_token, None) if stage_token else None
+                if stage is None:
+                    # Backward compatibility for sessions started before this
+                    # token-correlation update was deployed.
+                    stage = STATE.get("last_started_stage")
                 if stage:
                     completed = STATE.setdefault("completed_stages", [])
                     stage_key = f"{stage.get('stage_type', 0)}:{stage.get('id', 0)}:{stage.get('episode', 0)}"
@@ -462,10 +519,24 @@ class Handler(BaseHTTPRequestHandler):
                     elif stage.get("stage_type") == 1:  # PtStageType.Adv (normal battle)
                         stage_id = int(stage.get("id", 0) or 0)
                         if stage_id > 0:
+                            battle_stage = {
+                                **stage,
+                                "completed_at": int(time.time()),
+                                "token": stage_token or None,
+                            }
+                            battle_stages = STATE.setdefault("completed_battle_stages", [])
+                            battle_stages.append(battle_stage)
+                            # Persist a compact unique-ID index as well as the
+                            # timestamped clear records for progress inspection.
+                            unique_ids = {int(item.get("id", 0)) for item in battle_stages
+                                          if isinstance(item, dict)}
+                            STATE["completed_battle_stage_ids"] = sorted(unique_ids)
                             STATE["adventure_normal_stage_id"] = max(
                                 int(STATE.get("adventure_normal_stage_id", 0)), stage_id
                             )
-                STATE["last_started_stage"] = None
+                            STATE["last_cleared_battle_stage"] = battle_stage
+                if not active_tokens:
+                    STATE["last_started_stage"] = None
                 STATE["user_exp"] += STAGE_CLEAR_EXP
                 leveled_up = 0
                 while STATE["user_exp"] >= USER_LEVEL_EXP_STEP:
@@ -482,6 +553,10 @@ class Handler(BaseHTTPRequestHandler):
                        + pb_int(4, STAGE_CLEAR_EXP))
             print(json.dumps({
                 "stage_clear": "saved",
+                "stage_recorded": bool(stage),
+                "stage_type": stage.get("stage_type") if stage else None,
+                "stage_id": stage.get("id") if stage else None,
+                "completed_battle_stage_ids": STATE.get("completed_battle_stage_ids", []),
                 "exp_awarded": STAGE_CLEAR_EXP,
                 "diamond_awarded": STAGE_CLEAR_DIAMOND,
                 "gold_awarded": gold_reward,
