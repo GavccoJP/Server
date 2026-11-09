@@ -413,7 +413,9 @@ def build_user_info():
         # PtUserGameMeta.Adv map: key 1 = normal adventure, value = its
         # normalStageId. In SD_VillageInfo, Adv village 5 has normal stage
         # IDs 49..60, so 5-10 corresponds to ID 58.
-        adv = pb_bytes(1, pb_int(1, 1) + pb_int(2, int(STATE["adventure_normal_stage_id"])))
+        # Each MapField entry is itself the key/value message. Do not wrap the
+        # entry in an extra field 1; that makes the client ignore the map item.
+        adv = pb_int(1, 1) + pb_int(2, int(STATE["adventure_normal_stage_id"]))
         game_meta = (
             pb_int(1, 1 if STATE["tutorial_done"] else 0)
             + pb_bytes(2, achievements)
