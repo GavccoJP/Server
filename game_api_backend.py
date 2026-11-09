@@ -52,8 +52,10 @@ BALANCE_MIGRATION_KEY = "balance_seed_2026_11_v1"
 GACHA_PROGRESS_SEED_KEY = "gacha_progress_seed_2026_11_v1"
 BATTLE_PROGRESS_SEED_KEY = "battle_progress_seed_2026_11_v1"
 BATTLE_STAGE_CHECKPOINT_KEY = "battle_stage_checkpoint_2026_11_v2"
+BATTLE_DIAMOND_ADJUSTMENT_KEY = "diamond_adjustment_2026_11_2450_v1"
 BATTLE_NORMAL_STAGE_5_10_ID = 58
 BATTLE_DIAMOND_BALANCE = 2830
+REQUESTED_DIAMOND_BALANCE = 2450
 
 # These IDs are present in the locally cached SD_CharacterInfo table. The
 # server rotates through them so a mock response does not repeat the same
@@ -292,6 +294,18 @@ def apply_battle_progress_seed_once():
         save_state()
 
 
+def apply_requested_diamond_balance_once():
+    """Set the requested balance once without affecting later gameplay changes."""
+    if STATE.get(BATTLE_DIAMOND_ADJUSTMENT_KEY):
+        return
+    with STATE_LOCK:
+        if STATE.get(BATTLE_DIAMOND_ADJUSTMENT_KEY):
+            return
+        STATE["diamond"] = REQUESTED_DIAMOND_BALANCE
+        STATE[BATTLE_DIAMOND_ADJUSTMENT_KEY] = True
+        save_state()
+
+
 def save_state():
     temp_path = STATE_PATH.with_suffix(".json.tmp")
     temp_path.write_text(json.dumps(STATE, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -321,6 +335,7 @@ def save_state():
 apply_initial_balance_once()
 apply_gacha_progress_seed_once()
 apply_battle_progress_seed_once()
+apply_requested_diamond_balance_once()
 
 
 if not STATE_PATH.exists():
