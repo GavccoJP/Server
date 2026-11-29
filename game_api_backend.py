@@ -45,7 +45,7 @@ STATE_PATH = Path(__file__).with_name("local_mock_account.json")
 STATE_LOCK = threading.RLock()
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_SECRET_KEY = os.environ.get("SUPABASE_SECRET_KEY", os.environ.get("SUPABASE_SERVICE_ROLE_KEY", ""))
-SUPABASE_ACCOUNT_ID = os.environ.get("SUPABASE_ACCOUNT_ID", "ピカソ3号")
+SUPABASE_ACCOUNT_ID = os.environ.get("SUPABASE_ACCOUNT_ID", "初代ピカソ")
 INITIAL_GOLD = 123922
 INITIAL_DIAMOND = 2300
 BALANCE_MIGRATION_KEY = "balance_seed_2026_11_v1"
@@ -156,7 +156,7 @@ def load_state():
     # result and displayed 300 star-candy reward are retained across restarts.
     return {
         "user_id": 1,
-        "nickname": "ピカソ3号",
+        "nickname": "初代ピカソ",
         "gold": INITIAL_GOLD,
         "diamond": INITIAL_DIAMOND,
         "star_candy": 300,
