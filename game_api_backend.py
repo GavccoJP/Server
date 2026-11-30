@@ -790,12 +790,33 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/x-protobuf")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
-        self.wfile.write(payload)
+        
+        if self.path.rstrip("/") == "/api/game/user/info":
+            self.write_limited(payload, speed_mbps=5)
+        else:
+            self.wfile.write(payload)
 
     do_GET = _handle
     do_POST = _handle
     do_PUT = _handle
-    do_PATCH = _handle
+        do_PATCH = _handle
+
+    def write_limited(self, payload, speed_mbps=0.5):
+        speed_bytes = speed_mbps * 125000
+        chunk_size = 1024
+        start = time.monotonic()
+        sent = 0
+
+        while sent < len(payload):
+            chunk = payload[sent:sent + chunk_size]
+            self.wfile.write(chunk)
+            sent += len(chunk)
+
+            target_time = sent / speed_bytes
+            wait = target_time - (time.monotonic() - start)
+
+            if wait > 0:
+                time.sleep(wait)
 
     def log_message(self, fmt, *args):
         pass
