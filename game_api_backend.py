@@ -801,7 +801,7 @@ class Handler(BaseHTTPRequestHandler):
     do_PUT = _handle
         do_PATCH = _handle
 
-    def write_limited(self, payload, speed_mbps=0.5):
+    def write_limited(self, payload, speed_mbps=5):
         speed_bytes = speed_mbps * 125000
         chunk_size = 1024
         start = time.monotonic()
